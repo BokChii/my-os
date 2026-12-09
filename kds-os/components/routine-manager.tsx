@@ -3,6 +3,8 @@ import { useCallback, useEffect, useState } from "react";
 import { Plus, Pause, Play, Trash2 } from "lucide-react";
 import { supabase } from "@/lib/supabase/client";
 import { useProject } from "@/components/app-shell";
+import { useItems } from "./item-workspace";
+import { localDate } from "@/lib/dates";
 import type { Routine, RoutineFreq } from "@/types/db";
 
 const DAYS = ["월", "화", "수", "목", "금", "토", "일"];
@@ -23,6 +25,7 @@ export function freqLabel(r: Routine) {
 
 export function RoutineManager({ onChanged }: { onChanged?: () => void }) {
   const { userId, projects } = useProject();
+  const { reportError } = useItems();
   const [routines, setRoutines] = useState<Routine[] | null>(null);
   const [title, setTitle] = useState("");
   const [freq, setFreq] = useState<RoutineFreq>("daily");
@@ -32,15 +35,21 @@ export function RoutineManager({ onChanged }: { onChanged?: () => void }) {
   const [confirmId, setConfirmId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
-    const { data } = await supabase
+    const { data, error } = await supabase
       .from("routines")
       .select("*")
       .order("created_at", { ascending: true });
+    if (error) {
+      reportError("루틴을 불러오지 못했어요.");
+      return;
+    }
     setRoutines((data as Routine[]) ?? []);
-  }, []);
+  }, [reportError]);
 
   useEffect(() => {
-    load();
+    // Asynchronous database read.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    void load();
   }, [load]);
 
   async function add() {
@@ -48,14 +57,19 @@ export function RoutineManager({ onChanged }: { onChanged?: () => void }) {
     if (!t || !userId) return;
     if ((freq === "weekly" || freq === "biweekly") && weekdays.length === 0)
       return;
-    await supabase.from("routines").insert({
+    const { error } = await supabase.from("routines").insert({
       user_id: userId,
       title: t,
       freq,
+      anchor_date: localDate(),
       weekdays: freq === "weekly" || freq === "biweekly" ? weekdays : null,
       month_day: freq === "monthly" ? monthDay : null,
       project_id: projectId,
     });
+    if (error) {
+      reportError("루틴을 저장하지 못했어요. 다시 시도해주세요.");
+      return;
+    }
     setTitle("");
     setWeekdays([]);
     load();
@@ -63,16 +77,24 @@ export function RoutineManager({ onChanged }: { onChanged?: () => void }) {
   }
 
   async function toggleActive(r: Routine) {
-    await supabase
+    const { error } = await supabase
       .from("routines")
       .update({ is_active: !r.is_active })
       .eq("id", r.id);
+    if (error) {
+      reportError("루틴 상태를 저장하지 못했어요.");
+      return;
+    }
     load();
     onChanged?.();
   }
 
   async function remove(id: string) {
-    await supabase.from("routines").delete().eq("id", id);
+    const { error } = await supabase.from("routines").delete().eq("id", id);
+    if (error) {
+      reportError("루틴을 삭제하지 못했어요.");
+      return;
+    }
     setConfirmId(null);
     load();
     onChanged?.();
@@ -190,12 +212,11 @@ export function RoutineManager({ onChanged }: { onChanged?: () => void }) {
               <span className="shrink-0 font-mono text-[10px] text-ink-400">
                 {freqLabel(r)}
               </span>
-              {r.project_id &&
-                projects.find((p) => p.id === r.project_id) && (
-                  <span className="shrink-0 rounded-full bg-signal-50 px-2 py-0.5 font-mono text-[10px] text-signal-800">
-                    {projects.find((p) => p.id === r.project_id)!.name}
-                  </span>
-                )}
+              {r.project_id && projects.find((p) => p.id === r.project_id) && (
+                <span className="shrink-0 rounded-full bg-signal-50 px-2 py-0.5 font-mono text-[10px] text-signal-800">
+                  {projects.find((p) => p.id === r.project_id)!.name}
+                </span>
+              )}
               <button
                 onClick={() => toggleActive(r)}
                 className="shrink-0 text-ink-400 hover:text-signal-600"
@@ -221,7 +242,9 @@ export function RoutineManager({ onChanged }: { onChanged?: () => void }) {
                 }}
                 className={
                   "flex shrink-0 items-center gap-1 " +
-                  (confirmId === r.id ? "text-danger" : "text-ink-400 hover:text-danger")
+                  (confirmId === r.id
+                    ? "text-danger"
+                    : "text-ink-400 hover:text-danger")
                 }
                 title="삭제 (이미 생성된 항목은 유지)"
               >

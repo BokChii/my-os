@@ -49,6 +49,11 @@ export interface Item {
     summary?: string;
     variables?: string[];
     memos?: ItemMemo[];
+    waiting?: boolean | null;
+    follow_up_date?: string | null;
+    next_action?: string | null;
+    completed_at?: string | null;
+    schedule_history?: { from: string | null; to: string | null; at: string }[];
   };
   is_favorite: boolean;
   is_archived: boolean;

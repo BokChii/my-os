@@ -5,41 +5,46 @@ import Link from "next/link";
 import { ChevronLeft, Circle, CircleCheck } from "lucide-react";
 import { supabase } from "@/lib/supabase/client";
 import { SystemLine } from "@/components/system-line";
+import { useItems } from "@/components/item-workspace";
+import { ItemMemoButton } from "@/components/item-memos";
 import type { Item, Project } from "@/types/db";
 
 export default function ProjectDetail() {
   const params = useParams();
   const id = params.id as string;
   const [project, setProject] = useState<Project | null>(null);
-  const [items, setItems] = useState<Item[]>([]);
+  const { items: allItems, openItem, change, reportError } = useItems();
+  const items = allItems.filter((it) => it.project_id === id);
   const [loaded, setLoaded] = useState(false);
 
   const load = useCallback(async () => {
-    const { data: p } = await supabase
+    const { data: p, error } = await supabase
       .from("projects")
       .select("*")
       .eq("id", id)
       .single();
+    if (error) {
+      reportError("프로젝트를 불러오지 못했어요.");
+      return;
+    }
     setProject((p as Project) ?? null);
 
-    const { data: its } = await supabase
-      .from("items")
-      .select("*")
-      .eq("project_id", id)
-      .eq("is_archived", false)
-      .order("created_at", { ascending: false });
-    setItems((its as Item[]) ?? []);
     setLoaded(true);
-  }, [id]);
+  }, [id, reportError]);
 
   useEffect(() => {
-    load();
+    // Load project metadata asynchronously when the route changes.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    void load();
   }, [load]);
 
   async function toggleDone(it: Item) {
     const next = it.status === "done" ? "active" : "done";
-    await supabase.from("items").update({ status: next }).eq("id", it.id);
-    load();
+    await change(
+      it.id,
+      { fields: { status: next } },
+      next === "done" ? "완료했어요." : "완료를 취소했어요.",
+    );
   }
 
   if (!loaded) return <SystemLine>불러오는 중…</SystemLine>;
@@ -87,15 +92,17 @@ export default function ProjectDetail() {
                 key={it.id}
                 className="flex items-center gap-3 rounded-card border-[0.5px] border-ink-200 bg-ink-0 px-3.5 py-2.5"
               >
-                <span className="flex-1 truncate text-sm text-ink-700">
-                  {it.title}
-                </span>
+                <ItemMemoButton item={it} onClick={() => openItem(it.id)} />
                 {it.due_date && (
                   <span className="font-mono text-[10px] text-ink-400">
                     ~{it.due_date.slice(5).replace("-", ".")}
                   </span>
                 )}
-                <button onClick={() => toggleDone(it)}>
+                <button
+                  aria-label={`${it.title} ${it.status === "done" ? "완료 취소" : "완료"}`}
+                  className="flex h-11 w-11 shrink-0 items-center justify-center"
+                  onClick={() => toggleDone(it)}
+                >
                   <Circle className="h-[18px] w-[18px] text-ink-300 hover:text-signal-400" />
                 </button>
               </div>
@@ -105,10 +112,12 @@ export default function ProjectDetail() {
                 key={it.id}
                 className="flex items-center gap-3 rounded-card border-[0.5px] border-ink-200 bg-ink-0 px-3.5 py-2.5"
               >
-                <span className="flex-1 truncate text-sm text-ink-400 line-through">
-                  {it.title}
-                </span>
-                <button onClick={() => toggleDone(it)}>
+                <ItemMemoButton item={it} onClick={() => openItem(it.id)} />
+                <button
+                  aria-label={`${it.title} ${it.status === "done" ? "완료 취소" : "완료"}`}
+                  className="flex h-11 w-11 shrink-0 items-center justify-center"
+                  onClick={() => toggleDone(it)}
+                >
                   <CircleCheck className="h-[18px] w-[18px] text-success" />
                 </button>
               </div>
@@ -130,9 +139,7 @@ export default function ProjectDetail() {
               const m = it.metadata ?? {};
               const domain =
                 m.site_name ??
-                (it.url
-                  ? new URL(it.url).hostname.replace(/^www\./, "")
-                  : "");
+                (it.url ? new URL(it.url).hostname.replace(/^www\./, "") : "");
               return (
                 <a
                   key={it.id}
@@ -166,7 +173,7 @@ export default function ProjectDetail() {
                 key={it.id}
                 className="rounded-card border-[0.5px] border-ink-200 bg-ink-0 px-3.5 py-2.5"
               >
-                <p className="text-sm text-ink-700">{it.title}</p>
+                <ItemMemoButton item={it} onClick={() => openItem(it.id)} />
                 {it.content && (
                   <p className="mt-1 line-clamp-2 text-xs text-ink-500">
                     {it.content}

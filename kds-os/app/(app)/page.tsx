@@ -1,10 +1,18 @@
 "use client";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { Circle, CircleCheck, ChevronLeft, ChevronRight, GripVertical, Repeat } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Circle,
+  CircleCheck,
+  ChevronLeft,
+  ChevronRight,
+  GripVertical,
+  Repeat,
+} from "lucide-react";
 import {
   DndContext,
   closestCenter,
   PointerSensor,
+  KeyboardSensor,
   useSensor,
   useSensors,
   type DragEndEvent,
@@ -14,6 +22,7 @@ import {
   arrayMove,
   useSortable,
   verticalListSortingStrategy,
+  sortableKeyboardCoordinates,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { supabase } from "@/lib/supabase/client";
@@ -22,7 +31,13 @@ import { SystemLine } from "@/components/system-line";
 import { ProjectPicker } from "@/components/project-picker";
 import { TimePicker, fmtTime } from "@/components/time-picker";
 import { RoutineManager } from "@/components/routine-manager";
-import { ItemMemoButton, ItemMemosDialog } from "@/components/item-memos";
+import { ItemMemoButton } from "@/components/item-memos";
+import { useItems } from "@/components/item-workspace";
+import { DailyProgress } from "@/components/daily-progress";
+import { WorkflowRow } from "@/components/workflow-row";
+import { todayGroups, itemDates } from "@/lib/item-workflow";
+import { useToday } from "@/lib/use-today";
+import { localDate, addDays } from "@/lib/dates";
 import type { Item, Project, Routine } from "@/types/db";
 
 function fmt(d: Date) {
@@ -65,8 +80,14 @@ function TodoRow({
   onProjectChange: () => void;
   onOpenMemos: (item: Item) => void;
 }) {
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } =
-    useSortable({ id: item.id });
+  const {
+    attributes,
+    listeners,
+    setNodeRef,
+    transform,
+    transition,
+    isDragging,
+  } = useSortable({ id: item.id });
   const done = item.status === "done";
   const style = {
     transform: CSS.Transform.toString(transform),
@@ -82,14 +103,15 @@ function TodoRow({
         (done
           ? "border-[0.5px] border-ink-200 bg-ink-0"
           : isTop
-            ? "border-signal-400 bg-ink-0"
+            ? "border-signal-400 bg-signal-50/40"
             : "border-[0.5px] border-ink-200 bg-ink-0")
       }
     >
       <button
         {...attributes}
         {...listeners}
-        className="cursor-grab touch-none text-ink-300 hover:text-ink-400 active:cursor-grabbing"
+        aria-label={`${item.title} 순서 변경`}
+        className="flex min-h-11 w-7 shrink-0 items-center justify-center cursor-grab touch-none text-ink-300 hover:text-ink-400 active:cursor-grabbing"
         title="드래그로 순서 변경"
       >
         <GripVertical className="h-4 w-4" />
@@ -102,28 +124,32 @@ function TodoRow({
       >
         {String(index + 1).padStart(2, "0")}
       </span>
-      {item.routine_id && (
-        <Repeat className="h-3 w-3 shrink-0 text-ink-300" />
-      )}
+      {item.routine_id && <Repeat className="h-3 w-3 shrink-0 text-ink-300" />}
       <ItemMemoButton item={item} onClick={() => onOpenMemos(item)} />
       {isDueToday && !done && (
         <span className="shrink-0 rounded-full border-[0.5px] border-warning px-2 py-0.5 font-mono text-[10px] text-warning">
           오늘 마감
         </span>
       )}
-      <TimePicker
-        itemId={item.id}
-        dateAnchor={item.focus_date ?? item.due_date ?? todayStr()}
-        startAt={item.start_at}
-        endAt={item.end_at}
-        onChanged={onProjectChange}
-      />
-      <ProjectPicker
-        itemId={item.id}
-        projectId={item.project_id}
-        onChanged={onProjectChange}
-      />
-      <button onClick={() => onToggle(item)}>
+      <div className="hidden items-center gap-2 sm:flex">
+        <TimePicker
+          itemId={item.id}
+          dateAnchor={item.focus_date ?? item.due_date ?? todayStr()}
+          startAt={item.start_at}
+          endAt={item.end_at}
+          onChanged={onProjectChange}
+        />
+        <ProjectPicker
+          itemId={item.id}
+          projectId={item.project_id}
+          onChanged={onProjectChange}
+        />
+      </div>
+      <button
+        className="flex h-11 w-11 shrink-0 items-center justify-center"
+        aria-label={`${item.title} 완료`}
+        onClick={() => onToggle(item)}
+      >
         {done ? (
           <CircleCheck className="h-[18px] w-[18px] text-success" />
         ) : (
@@ -142,31 +168,51 @@ export default function CommandCenter() {
     return map;
   }, [projects]);
 
-  const [todos, setTodos] = useState<Item[]>([]);
-  const [doneToday, setDoneToday] = useState<Item[]>([]);
-  const [week, setWeek] = useState<Record<string, Item[]>>({});
-  const [reviews, setReviews] = useState<Record<string, Item[]>>({});
+  const {
+    items: allItems,
+    loaded,
+    change,
+    refresh,
+    openItem,
+    reportError,
+  } = useItems();
+  const today = useToday();
+  const visibleItems = allItems.filter(
+    (it) => !active || it.project_id === active,
+  );
+  const groups = todayGroups(visibleItems, today);
+  const todos = [...groups.todos].sort(
+    (a, b) => (a.focus_rank ?? Infinity) - (b.focus_rank ?? Infinity),
+  );
+  const doneToday = groups.done;
+  const overdue = groups.overdue;
+  const pending = useRef(new Set<string>());
+  const [saving, setSaving] = useState(false);
   const [weekOffset, setWeekOffset] = useState(0);
   const [selectedDay, setSelectedDay] = useState<string | null>(todayStr());
-  const [overdue, setOverdue] = useState<Item[]>([]);
-  const [inboxCount, setInboxCount] = useState(0);
-  const [oldest, setOldest] = useState<string | null>(null);
-  const [streak, setStreak] = useState(0);
   const [reviewText, setReviewText] = useState("");
   const [reviewSaved, setReviewSaved] = useState(false);
-  const [todayReviews, setTodayReviews] = useState<Item[]>([]);
   const [addingSlot, setAddingSlot] = useState(false);
   const [routineOpen, setRoutineOpen] = useState(false);
   const [slotText, setSlotText] = useState("");
-  const [loaded, setLoaded] = useState(false);
-  const [memoItem, setMemoItem] = useState<Item | null>(null);
-  const [memoDrafts, setMemoDrafts] = useState<Record<string, string>>({});
 
-  const today = todayStr();
   const sensors = useSensors(
-    useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
+    useSensor(PointerSensor, { activationConstraint: { distance: 8 } }),
+    useSensor(KeyboardSensor, {
+      coordinateGetter: sortableKeyboardCoordinates,
+    }),
   );
 
+  const inbox = visibleItems.filter(
+    (it) => it.status === "inbox" && it.type === "task",
+  );
+  const inboxCount = inbox.length;
+  const oldest = [...inbox].sort((a, b) =>
+    a.created_at.localeCompare(b.created_at),
+  )[0]?.title;
+  const todayReviews = visibleItems.filter(
+    (it) => it.type === "review" && it.due_date === today,
+  );
   const anchor = new Date();
   anchor.setDate(anchor.getDate() + weekOffset * 7);
   const days = weekDatesFrom(anchor);
@@ -176,10 +222,12 @@ export default function CommandCenter() {
   // 오늘 해당하는 루틴을 items로 생성 (접속 시 lazy 생성, 중복은 DB 인덱스가 방어)
   const ensureRoutines = useCallback(async () => {
     if (!userId) return;
-    const { data } = await supabase
+    const { data, error } = await supabase
       .from("routines")
       .select("*")
+      .eq("user_id", userId)
       .eq("is_active", true);
+    if (error) throw error;
     const list = (data as Routine[]) ?? [];
     if (!list.length) return;
 
@@ -204,7 +252,9 @@ export default function CommandCenter() {
       if (r.freq === "biweekly") {
         if (!(r.weekdays ?? []).includes(dow)) return false;
         const anchor = monday(
-          new Date(`${r.anchor_date ?? today}T00:00:00`),
+          new Date(
+            `${r.anchor_date ?? localDate(new Date(r.created_at))}T00:00:00`,
+          ),
         );
         const diffW = Math.round(
           (monday(now).getTime() - anchor.getTime()) / (7 * 864e5),
@@ -219,21 +269,24 @@ export default function CommandCenter() {
     });
     if (!due.length) return;
 
-    const { data: existing } = await supabase
+    const { data: existing, error: readError } = await supabase
       .from("items")
       .select("routine_id")
-      .eq("focus_date", today)
+      .or(
+        `focus_date.eq.${today},and(created_at.gte.${new Date(`${today}T00:00:00`).toISOString()},created_at.lt.${new Date(`${addDays(today, 1)}T00:00:00`).toISOString()})`,
+      )
       .in(
         "routine_id",
         due.map((r) => r.id),
       );
+    if (readError) throw readError;
     const have = new Set(
       ((existing as { routine_id: string }[]) ?? []).map((e) => e.routine_id),
     );
     const missing = due.filter((r) => !have.has(r.id));
     if (!missing.length) return;
 
-    await supabase.from("items").insert(
+    const inserted = await supabase.from("items").insert(
       missing.map((r) => ({
         user_id: userId,
         type: "task",
@@ -244,128 +297,19 @@ export default function CommandCenter() {
         project_id: r.project_id,
       })),
     );
+    if (inserted.error && inserted.error.code !== "23505") throw inserted.error;
   }, [userId, today]);
 
-  const loadToday = useCallback(async () => {
-    await ensureRoutines();
-
-    const proj = <T,>(q: T): T =>
-      active ? (q as { eq: (a: string, b: string) => T }).eq("project_id", active) : q;
-
-    // 오늘 할 일 = focus_date 오늘 OR due_date 오늘 (미완료+완료 모두, review 제외)
-    const { data: fdata } = await proj(
-      supabase
-        .from("items")
-        .select("*")
-        .eq("is_archived", false)
-        .neq("type", "review")
-        .or(`focus_date.eq.${today},due_date.eq.${today}`)
-        .order("focus_rank", { ascending: true, nullsFirst: false })
-        .order("created_at", { ascending: true }),
-    );
-    const all = (fdata as Item[]) ?? [];
-    setTodos(all.filter((it) => it.status !== "done"));
-    setDoneToday(all.filter((it) => it.status === "done"));
-
-    const { data: tr } = await proj(
-      supabase
-        .from("items")
-        .select("*")
-        .eq("type", "review")
-        .eq("due_date", today)
-        .eq("is_archived", false)
-        .order("created_at", { ascending: true }),
-    );
-    setTodayReviews((tr as Item[]) ?? []);
-
-    // 어제 이전에 '오늘 할 일'로 올렸는데 아직 못 끝낸 것
-    const { data: od } = await proj(
-      supabase
-        .from("items")
-        .select("*")
-        .eq("is_archived", false)
-        .neq("type", "review")
-        .neq("status", "done")
-        .is("routine_id", null)
-        .not("focus_date", "is", null)
-        .lt("focus_date", today)
-        .order("focus_date", { ascending: true }),
-    );
-    setOverdue((od as Item[]) ?? []);
-
-    const { data: inbox } = await proj(
-      supabase
-        .from("items")
-        .select("id,title,created_at")
-        .eq("status", "inbox")
-        .eq("is_archived", false)
-        .eq("type", "task")
-        .order("created_at", { ascending: true }),
-    );
-    const inb = (inbox as { title: string; created_at: string }[]) ?? [];
-    setInboxCount(inb.length);
-    setOldest(inb.length ? inb[0].title : null);
-
-    const { data: logs } = await supabase
-      .from("daily_logs")
-      .select("log_date,cleared")
-      .order("log_date", { ascending: false })
-      .limit(120);
-    const cleared = new Set(
-      ((logs as { log_date: string; cleared: boolean }[]) ?? [])
-        .filter((l) => l.cleared)
-        .map((l) => l.log_date),
-    );
-    let s = 0;
-    const cur = new Date();
-    if (!cleared.has(fmt(cur))) cur.setDate(cur.getDate() - 1);
-    while (cleared.has(fmt(cur))) {
-      s++;
-      cur.setDate(cur.getDate() - 1);
-    }
-    setStreak(s);
-    setLoaded(true);
-  }, [active, today, ensureRoutines]);
-
-  const loadWeek = useCallback(async () => {
-    const proj = <T,>(q: T): T =>
-      active ? (q as { eq: (a: string, b: string) => T }).eq("project_id", active) : q;
-
-    const { data: wk } = await proj(
-      supabase
-        .from("items")
-        .select("id,title,type,project_id,due_date,focus_date,status,start_at,end_at,metadata")
-        .eq("is_archived", false)
-        .neq("type", "review")
-        .or(
-          `and(due_date.gte.${wStart},due_date.lte.${wEnd}),and(focus_date.gte.${wStart},focus_date.lte.${wEnd})`,
-        ),
-    );
-    const byDay: Record<string, Item[]> = {};
-    ((wk as Item[]) ?? []).forEach((r) => {
-      [r.due_date, r.focus_date].forEach((dd) => {
-        if (dd && dd >= wStart && dd <= wEnd) (byDay[dd] ??= []).push(r);
+  const week: Record<string, Item[]> = {};
+  const reviews: Record<string, Item[]> = {};
+  visibleItems.forEach((it) => {
+    if (it.type === "review") {
+      if (it.due_date) (reviews[it.due_date] ??= []).push(it);
+    } else
+      itemDates(it).forEach((date) => {
+        if (date >= wStart && date <= wEnd) (week[date] ??= []).push(it);
       });
-    });
-    setWeek(byDay);
-
-    const { data: revs } = await proj(
-      supabase
-        .from("items")
-        .select("id,title,project_id,due_date,created_at")
-        .eq("type", "review")
-        .eq("is_archived", false)
-        .gte("due_date", wStart)
-        .lte("due_date", wEnd)
-        .order("created_at", { ascending: true }),
-    );
-    const revByDay: Record<string, Item[]> = {};
-    ((revs as Item[]) ?? []).forEach((r) => {
-      if (r.due_date) (revByDay[r.due_date] ??= []).push(r);
-    });
-    setReviews(revByDay);
-  }, [active, wStart, wEnd]);
-
+  });
   // ⌘K 검색 등에서 /?date=YYYY-MM-DD 로 진입하면 그 주 + 그날을 선택
   useEffect(() => {
     const d = new URLSearchParams(window.location.search).get("date");
@@ -381,161 +325,132 @@ export default function CommandCenter() {
     const diff = Math.round(
       (monday(target).getTime() - monday(new Date()).getTime()) / (7 * 864e5),
     );
+    // Initialize selection from the browser URL after hydration.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setWeekOffset(diff);
     setSelectedDay(d);
   }, []);
 
   useEffect(() => {
-    loadToday();
-  }, [loadToday]);
-  useEffect(() => {
-    loadWeek();
-  }, [loadWeek]);
+    void ensureRoutines()
+      .then(refresh)
+      .catch(() =>
+        reportError("오늘의 루틴을 불러오지 못했어요. 새로고침해주세요."),
+      );
+  }, [ensureRoutines, refresh, reportError]);
 
   async function toggleDone(it: Item) {
-    const next = it.status === "done" ? "active" : "done";
-    await supabase.from("items").update({ status: next }).eq("id", it.id);
-    // 남는 미완료가 0이면 미션 클리어
-    const remaining =
-      todos.filter((x) => x.id !== it.id).length + (next === "done" ? 0 : 1);
-    const hadAny = todos.length + doneToday.length > 0;
-    if (next === "done" && remaining === 0 && hadAny && userId) {
-      await supabase
-        .from("daily_logs")
-        .upsert(
-          { user_id: userId, log_date: today, cleared: true },
-          { onConflict: "user_id,log_date" },
-        );
-    }
-    loadToday();
-    loadWeek();
+    await change(
+      it.id,
+      { fields: { status: it.status === "done" ? "active" : "done" } },
+      it.status === "done" ? "완료를 취소했어요." : "완료했어요.",
+    );
   }
-
   async function handleDragEnd(e: DragEndEvent) {
-    const { active: a, over } = e;
-    if (!over || a.id === over.id) return;
-    const oldIdx = todos.findIndex((t) => t.id === a.id);
-    const newIdx = todos.findIndex((t) => t.id === over.id);
+    if (!e.over || e.active.id === e.over.id || pending.current.has("order"))
+      return;
+    const oldIdx = todos.findIndex((t) => t.id === e.active.id);
+    const newIdx = todos.findIndex((t) => t.id === e.over!.id);
     if (oldIdx < 0 || newIdx < 0) return;
-    const reordered = arrayMove(todos, oldIdx, newIdx);
-    setTodos(reordered); // 낙관적
-    // focus_date=today + focus_rank 순번 저장
-    await Promise.all(
-      reordered.map((t, i) =>
+    pending.current.add("order");
+    const results = await Promise.all(
+      arrayMove(todos, oldIdx, newIdx).map((t, i) =>
         supabase
           .from("items")
-          .update({ focus_rank: i + 1, focus_date: t.focus_date ?? today })
-          .eq("id", t.id),
+          .update({ focus_rank: i + 1 })
+          .eq("id", t.id)
+          .eq("user_id", userId)
+          .select("id"),
       ),
     );
+    if (results.some((r) => r.error || !r.data?.length))
+      reportError(
+        "일부 순서를 저장하지 못했어요. 저장된 순서로 다시 불러옵니다.",
+      );
+    await refresh();
+    pending.current.delete("order");
   }
-
-  async function carryOne(it: Item) {
-    setOverdue((prev) => prev.filter((x) => x.id !== it.id)); // 낙관적
-    await supabase
-      .from("items")
-      .update({ focus_date: today, focus_rank: todos.length + 1, status: "active" })
-      .eq("id", it.id);
-    loadToday();
-    loadWeek();
-  }
-
-  async function carryAll() {
-    if (overdue.length === 0) return;
-    const ids = overdue.map((x) => x.id);
-    setOverdue([]); // 낙관적
-    await Promise.all(
-      ids.map((id, i) =>
-        supabase
-          .from("items")
-          .update({ focus_date: today, focus_rank: todos.length + 1 + i, status: "active" })
-          .eq("id", id),
-      ),
-    );
-    loadToday();
-    loadWeek();
-  }
-
   async function addTodo() {
     const title = slotText.trim();
-    if (!title || !userId) {
+    if (!title || pending.current.has("task")) return;
+    pending.current.add("task");
+    setSaving(true);
+    try {
+      const { error } = await supabase
+        .from("items")
+        .insert({
+          user_id: userId,
+          type: "task",
+          title,
+          status: "active",
+          focus_date: today,
+          focus_rank: todos.length + 1,
+          project_id: active,
+        });
+      if (error) throw error;
       setAddingSlot(false);
       setSlotText("");
-      return;
+      await refresh();
+    } catch {
+      reportError("저장하지 못했어요. 입력 내용은 유지되니 다시 시도해주세요.");
+    } finally {
+      pending.current.delete("task");
+      setSaving(false);
     }
-    await supabase.from("items").insert({
-      user_id: userId,
-      type: "task",
-      title,
-      status: "active",
-      focus_date: today,
-      focus_rank: todos.length + 1,
-      project_id: active,
-    });
-    setAddingSlot(false);
-    setSlotText("");
-    loadToday();
-    loadWeek();
   }
-
   async function addReview() {
-    const content = reviewText.trim();
-    if (!content || !userId) return;
-    const { data } = await supabase
-      .from("items")
-      .insert({
-        user_id: userId,
-        type: "review",
-        title: content,
-        status: "done",
-        due_date: today,
-        project_id: active,
-      })
-      .select("*")
-      .single();
-    setReviewText("");
-    setReviewSaved(true);
-    setTimeout(() => setReviewSaved(false), 1400);
-    if (data) {
-      const row = data as Item;
-      setTodayReviews((prev) => [...prev, row]);
-      setReviews((prev) => ({
-        ...prev,
-        [today]: [...(prev[today] ?? []), row],
-      }));
+    const title = reviewText.trim();
+    if (!title || pending.current.has("review")) return;
+    pending.current.add("review");
+    try {
+      const { error } = await supabase
+        .from("items")
+        .insert({
+          user_id: userId,
+          type: "review",
+          title,
+          status: "done",
+          due_date: today,
+          project_id: active,
+        });
+      if (error) throw error;
+      setReviewText("");
+      setReviewSaved(true);
+      await refresh();
+    } catch {
+      reportError("회고를 저장하지 못했어요. 입력 내용은 유지됩니다.");
+    } finally {
+      pending.current.delete("review");
     }
-    loadWeek();
   }
-
-  function updateMemoMetadata(id: string, metadata: Item["metadata"]) {
-    const update = (items: Item[]) => items.map((it) => it.id === id ? { ...it, metadata } : it);
-    setTodos(update);
-    setDoneToday(update);
-    setOverdue(update);
-    setWeek((prev) => Object.fromEntries(Object.entries(prev).map(([date, items]) => [date, update(items)])));
-  }
-
   if (!loaded) return <SystemLine>불러오는 중…</SystemLine>;
 
   const dueTodaySet = new Set(
-    [...todos, ...doneToday].filter((it) => it.due_date === today).map((it) => it.id),
+    [...todos, ...doneToday]
+      .filter((it) => it.due_date === today)
+      .map((it) => it.id),
   );
-  const missionClear = todos.length === 0 && doneToday.length > 0;
 
   const hour = new Date().getHours();
   const greet =
-    hour < 5 ? "늦은 밤이에요"
-    : hour < 12 ? "좋은 아침"
-    : hour < 18 ? "좋은 오후"
-    : "좋은 저녁";
+    hour < 5
+      ? "늦은 밤이에요"
+      : hour < 12
+        ? "좋은 아침"
+        : hour < 18
+          ? "좋은 오후"
+          : "좋은 저녁";
 
   const selectedItems = selectedDay ? (week[selectedDay] ?? []) : [];
   const selectedReviews = selectedDay ? (reviews[selectedDay] ?? []) : [];
   const weekLabel =
-    weekOffset === 0 ? "이번 주"
-    : weekOffset === -1 ? "지난주"
-    : weekOffset === 1 ? "다음 주"
-    : `${monthDay(wStart)} ~ ${monthDay(wEnd)}`;
+    weekOffset === 0
+      ? "이번 주"
+      : weekOffset === -1
+        ? "지난주"
+        : weekOffset === 1
+          ? "다음 주"
+          : `${monthDay(wStart)} ~ ${monthDay(wEnd)}`;
 
   return (
     <div className="flex flex-col gap-5">
@@ -545,50 +460,12 @@ export default function CommandCenter() {
         </SystemLine>
         {oldest && (
           <SystemLine>
-            가장 오래 미룬 건 &ldquo;{oldest}&rdquo;. 위 3개가 오늘의 우선순위예요.
+            가장 오래 미룬 건 &ldquo;{oldest}&rdquo;. 위 3개가 오늘의
+            우선순위예요.
           </SystemLine>
         )}
-        {missionClear && streak > 0 && (
-          <p className="mt-1 font-mono text-[13px] text-signal-400">
-            › 오늘 미션 클리어. {streak}일 연속.
-          </p>
-        )}
+        <DailyProgress today={today} />
       </div>
-
-      {overdue.length > 0 && (
-        <div className="rounded-panel border-[0.5px] border-warning bg-ink-0 p-3.5">
-          <div className="mb-2 flex items-center justify-between">
-            <p className="font-mono text-[11px] text-warning">
-              어제 이전에 못 끝낸 {overdue.length}개
-            </p>
-            <button
-              onClick={carryAll}
-              className="rounded border-[0.5px] border-warning px-2 py-0.5 font-mono text-[11px] text-warning hover:bg-warning hover:text-white"
-            >
-              전부 오늘로
-            </button>
-          </div>
-          <ul className="flex flex-col gap-1.5">
-            {overdue.map((it) => (
-              <li
-                key={it.id}
-                className="flex items-center gap-2 rounded-card border-[0.5px] border-ink-200 bg-ink-50 px-3 py-2"
-              >
-                <span className="font-mono text-[10px] text-ink-400">
-                  {monthDay(it.focus_date!)}
-                </span>
-                <ItemMemoButton item={it} onClick={() => setMemoItem(it)} />
-                <button
-                  onClick={() => carryOne(it)}
-                  className="shrink-0 rounded border-[0.5px] border-ink-200 px-2 py-0.5 font-mono text-[11px] text-ink-500 hover:border-signal-400 hover:text-signal-600"
-                >
-                  오늘로
-                </button>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
 
       <div>
         <div className="mb-2 flex items-center justify-between">
@@ -612,8 +489,11 @@ export default function CommandCenter() {
           <div className="mb-3">
             <RoutineManager
               onChanged={() => {
-                loadToday();
-                loadWeek();
+                void ensureRoutines()
+                  .then(refresh)
+                  .catch(() =>
+                    reportError("루틴을 생성하지 못했어요. 새로고침해주세요."),
+                  );
               }}
             />
           </div>
@@ -636,10 +516,9 @@ export default function CommandCenter() {
                   isTop={i < 3}
                   isDueToday={dueTodaySet.has(it.id)}
                   onToggle={toggleDone}
-                  onOpenMemos={setMemoItem}
+                  onOpenMemos={(it) => openItem(it.id)}
                   onProjectChange={() => {
-                    loadToday();
-                    loadWeek();
+                    void refresh();
                   }}
                 />
               ))}
@@ -663,10 +542,19 @@ export default function CommandCenter() {
                   setSlotText("");
                 }
               }}
-              onBlur={addTodo}
+              readOnly={saving}
+              maxLength={500}
               placeholder="오늘 할 일 입력 후 enter…"
-              className="flex-1 border-none bg-transparent text-sm text-ink-900 outline-none placeholder:text-ink-400"
+              aria-label="오늘 할 일"
+              className="min-w-0 flex-1 border-none bg-transparent text-sm text-ink-900 outline-none placeholder:text-ink-400"
             />
+            <button
+              disabled={saving || !slotText.trim()}
+              onClick={addTodo}
+              className="min-h-11 rounded bg-signal-400 px-3 text-sm text-white disabled:opacity-50"
+            >
+              저장
+            </button>
           </div>
         ) : (
           <button
@@ -681,26 +569,79 @@ export default function CommandCenter() {
         )}
 
         {doneToday.length > 0 && (
-          <div className="mt-3">
-            <p className="mb-1.5 font-mono text-[11px] text-ink-400">
+          <details className="mt-3">
+            <summary className="cursor-pointer py-2 mb-1.5 font-mono text-[11px] text-ink-400">
               완료 {doneToday.length}
-            </p>
+            </summary>
             <div className="flex flex-col gap-1.5">
               {doneToday.map((it) => (
                 <div
                   key={it.id}
                   className="flex items-center gap-2 rounded-card border-[0.5px] border-ink-200 bg-ink-0 px-3 py-2"
                 >
-                  <ItemMemoButton item={it} onClick={() => setMemoItem(it)} />
-                  <button onClick={() => toggleDone(it)}>
+                  <ItemMemoButton item={it} onClick={() => openItem(it.id)} />
+                  <button
+                    className="flex h-11 w-11 shrink-0 items-center justify-center"
+                    aria-label={`${it.title} 완료 취소`}
+                    onClick={() => toggleDone(it)}
+                  >
                     <CircleCheck className="h-[18px] w-[18px] text-success" />
                   </button>
                 </div>
               ))}
             </div>
-          </div>
+          </details>
         )}
       </div>
+
+      {groups.followUp.length > 0 && (
+        <section className="rounded-panel border border-signal-400 bg-signal-50/40 p-3">
+          <h2 className="mb-2 text-sm font-medium text-signal-800">
+            다시 확인 · {groups.followUp.length}개
+          </h2>
+          <p className="mb-3 text-xs text-ink-500">
+            메모를 확인하고 오늘 진행하거나, 제목을 눌러 다음 확인 날짜를
+            정하세요.
+          </p>
+          <ul className="space-y-2">
+            {groups.followUp.map((it) => (
+              <WorkflowRow key={it.id} item={it} today={today} action />
+            ))}
+          </ul>
+        </section>
+      )}
+      {groups.waiting.length > 0 && (
+        <details className="rounded-panel border border-ink-200 p-3">
+          <summary className="cursor-pointer py-2 text-sm text-ink-700">
+            대기 중 · {groups.waiting.length}개
+          </summary>
+          <p className="my-2 text-xs text-ink-500">
+            확인 날짜가 없거나 아직 오지 않은 항목이에요.
+          </p>
+          <ul className="space-y-2">
+            {groups.waiting.map((it) => (
+              <WorkflowRow key={it.id} item={it} today={today} action />
+            ))}
+          </ul>
+        </details>
+      )}
+      {overdue.length > 0 && (
+        <div className="rounded-panel border-[0.5px] border-warning bg-ink-0 p-3.5">
+          <div className="mb-2 flex items-center justify-between">
+            <p className="font-mono text-[11px] text-warning">
+              일정 다시 정하기 · {overdue.length}개
+            </p>
+          </div>
+          <p className="mb-3 text-xs text-ink-500">
+            제목을 눌러 다른 날·대기·보관을 선택할 수 있어요.
+          </p>
+          <ul className="space-y-2">
+            {overdue.map((it) => (
+              <WorkflowRow key={it.id} item={it} today={today} action />
+            ))}
+          </ul>
+        </div>
+      )}
 
       <div>
         <div className="mb-2 flex items-center justify-between">
@@ -709,11 +650,12 @@ export default function CommandCenter() {
           </p>
           <div className="flex items-center gap-1">
             <button
+              aria-label="이전 주"
               onClick={() => {
                 setWeekOffset((w) => w - 1);
                 setSelectedDay(null);
               }}
-              className="rounded p-0.5 text-ink-400 hover:text-signal-600"
+              className="flex h-11 w-11 items-center justify-center rounded text-ink-400 hover:text-signal-600"
             >
               <ChevronLeft className="h-4 w-4" />
             </button>
@@ -729,11 +671,12 @@ export default function CommandCenter() {
               </button>
             )}
             <button
+              aria-label="다음 주"
               onClick={() => {
                 setWeekOffset((w) => w + 1);
                 setSelectedDay(null);
               }}
-              className="rounded p-0.5 text-ink-400 hover:text-signal-600"
+              className="flex h-11 w-11 items-center justify-center rounded text-ink-400 hover:text-signal-600"
             >
               <ChevronRight className="h-4 w-4" />
             </button>
@@ -816,7 +759,7 @@ export default function CommandCenter() {
                     <span className="font-mono text-[10px] text-ink-400">
                       {it.type}
                     </span>
-                    <ItemMemoButton item={it} onClick={() => setMemoItem(it)} />
+                    <ItemMemoButton item={it} onClick={() => openItem(it.id)} />
                     {it.start_at && (
                       <span className="shrink-0 font-mono text-[10px] text-ink-400">
                         {fmtTime(it.start_at)}
@@ -850,18 +793,6 @@ export default function CommandCenter() {
         )}
       </div>
 
-      {memoItem && (
-        <ItemMemosDialog
-          key={memoItem.id}
-          item={memoItem}
-          userId={userId}
-          draft={memoDrafts[memoItem.id] ?? ""}
-          onDraftChange={(value) => setMemoDrafts((prev) => ({ ...prev, [memoItem.id]: value }))}
-          onSaved={(metadata) => updateMemoMetadata(memoItem.id, metadata)}
-          onClose={() => setMemoItem(null)}
-        />
-      )}
-
       <div className="rounded-panel border-[0.5px] border-ink-200 bg-ink-0 p-4">
         <p className="mb-3 font-mono text-[11px] tracking-wide text-ink-400">
           EVENING · {monthDay(today)}
@@ -869,7 +800,10 @@ export default function CommandCenter() {
         {todayReviews.length > 0 && (
           <ul className="mb-2 flex flex-col gap-1">
             {todayReviews.map((r) => (
-              <li key={r.id} className="flex items-start gap-2 text-sm text-ink-700">
+              <li
+                key={r.id}
+                className="flex items-start gap-2 text-sm text-ink-700"
+              >
                 <span className="mt-[2px] font-mono text-[11px] text-signal-400">
                   ›
                 </span>
@@ -884,7 +818,7 @@ export default function CommandCenter() {
             onChange={(e) => setReviewText(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && addReview()}
             placeholder="오늘 막힌 것 / 회고 한 줄… (여러 개 쌓임)"
-            className="h-9 flex-1 rounded border-[0.5px] border-ink-200 bg-ink-50 px-3 text-sm text-ink-700 outline-none focus:border-signal-400"
+            className="h-11 min-w-0 flex-1 rounded border-[0.5px] border-ink-200 bg-ink-50 px-3 text-sm text-ink-700 outline-none focus:border-signal-400"
           />
           <button
             onClick={addReview}

@@ -1,9 +1,10 @@
 "use client";
-import { useCallback, useEffect, useState } from "react";
+import { useRef, useState } from "react";
 import { Plus, Pencil, Archive, Check, Copy } from "lucide-react";
 import { supabase } from "@/lib/supabase/client";
 import { useProject } from "@/components/app-shell";
 import { SystemLine } from "@/components/system-line";
+import { useItems } from "@/components/item-workspace";
 import type { Item } from "@/types/db";
 
 const VAR_RE = /\{\{([^}]+)\}\}/g;
@@ -13,7 +14,10 @@ const extractVars = (body: string) => [
 
 export default function TemplatesPage() {
   const { userId } = useProject();
-  const [templates, setTemplates] = useState<Item[] | null>(null);
+  const { items, loaded, change, refresh, reportError } = useItems();
+  const templates = items.filter((it) => it.type === "template");
+  const pending = useRef(false);
+  const load = refresh;
   const [newName, setNewName] = useState("");
   const [newBody, setNewBody] = useState("");
   const [adding, setAdding] = useState(false);
@@ -24,25 +28,12 @@ export default function TemplatesPage() {
   const [varValues, setVarValues] = useState<Record<string, string>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    const { data } = await supabase
-      .from("items")
-      .select("*")
-      .eq("type", "template")
-      .eq("is_archived", false)
-      .order("created_at", { ascending: false });
-    setTemplates((data as Item[]) ?? []);
-  }, []);
-
-  useEffect(() => {
-    load();
-  }, [load]);
-
   async function addTemplate() {
     const name = newName.trim();
     const body = newBody.trim();
-    if (!name || !body || !userId) return;
-    await supabase.from("items").insert({
+    if (!name || !body || !userId || pending.current) return;
+    pending.current = true;
+    const { error } = await supabase.from("items").insert({
       user_id: userId,
       type: "template",
       title: name,
@@ -50,6 +41,11 @@ export default function TemplatesPage() {
       status: "active",
       metadata: { variables: extractVars(body) },
     });
+    pending.current = false;
+    if (error) {
+      reportError("템플릿을 저장하지 못했어요. 다시 시도해주세요.");
+      return;
+    }
     setNewName("");
     setNewBody("");
     setAdding(false);
@@ -63,21 +59,21 @@ export default function TemplatesPage() {
       setEditingId(null);
       return;
     }
-    await supabase
-      .from("items")
-      .update({
-        title: name,
-        content: body,
-        metadata: { variables: extractVars(body) },
-      })
-      .eq("id", id);
+    const result = await change(
+      id,
+      {
+        fields: { title: name, content: body },
+        workflow: { variables: extractVars(body) },
+      },
+      "템플릿을 저장했어요.",
+    );
+    if (!result) return;
     setEditingId(null);
     load();
   }
 
   async function archive(id: string) {
-    await supabase.from("items").update({ is_archived: true }).eq("id", id);
-    load();
+    await change(id, { fields: { is_archived: true } }, "템플릿을 보관했어요.");
   }
 
   async function copyFilled(t: Item) {
@@ -104,7 +100,7 @@ export default function TemplatesPage() {
     setVarValues({});
   }
 
-  if (!templates) return <SystemLine>불러오는 중…</SystemLine>;
+  if (!loaded) return <SystemLine>불러오는 중…</SystemLine>;
 
   return (
     <div className="flex flex-col gap-4">

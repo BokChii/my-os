@@ -1,10 +1,11 @@
 "use client";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Star, Archive, Trash2 } from "lucide-react";
 import { supabase } from "@/lib/supabase/client";
 import { useProject } from "@/components/app-shell";
 import { SystemLine } from "@/components/system-line";
 import { enrichLink } from "@/lib/enrich";
+import { useItems } from "@/components/item-workspace";
 import type { Item, ReadState } from "@/types/db";
 
 const FILTERS: { key: "all" | "unread" | "read"; label: string }[] = [
@@ -12,84 +13,85 @@ const FILTERS: { key: "all" | "unread" | "read"; label: string }[] = [
   { key: "unread", label: "읽기 전" },
   { key: "read", label: "읽음" },
 ];
-const readLabel: Record<ReadState, string> = {
-  unread: "읽기 전",
-  reading: "읽음",
-  read: "읽음",
-};
-
 export default function LinksPage() {
   const { active } = useProject();
-  const [items, setItems] = useState<Item[] | null>(null);
+  const {
+    items: allItems,
+    loaded,
+    change,
+    refresh,
+    openItem,
+    reportError,
+    userId,
+  } = useItems();
+  const items = allItems
+    .filter((it) => it.type === "link" && (!active || it.project_id === active))
+    .sort((a, b) => b.created_at.localeCompare(a.created_at));
   const [filter, setFilter] = useState<"all" | "unread" | "read">("all");
   const [confirmId, setConfirmId] = useState<string | null>(null);
   const tried = useRef<Set<string>>(new Set());
 
-  const query = useCallback(async () => {
-    let q = supabase
-      .from("items")
-      .select("*")
-      .eq("type", "link")
-      .eq("is_archived", false)
-      .order("created_at", { ascending: false })
-      .limit(60);
-    if (active) q = q.eq("project_id", active);
-    const { data } = await q;
-    return (data as Item[]) ?? [];
-  }, [active]);
-
-  const load = useCallback(async () => {
-    const list = await query();
-    setItems(list);
-    const missing = list.filter(
-      (it) => !it.metadata?.title && it.url && !tried.current.has(it.id),
-    );
-    if (missing.length) {
-      missing.forEach((it) => tried.current.add(it.id));
-      await Promise.all(
-        missing.map((it) => enrichLink(it.id, it.url!, it.metadata)),
-      );
-      setItems(await query());
-    }
-  }, [query]);
-
   useEffect(() => {
-    load();
-  }, [load]);
+    const missing = allItems
+      .filter(
+        (it) =>
+          it.type === "link" &&
+          !it.metadata?.title &&
+          it.url &&
+          !tried.current.has(it.id),
+      )
+      .slice(0, 20);
+    if (!missing.length) return;
+    missing.forEach((it) => tried.current.add(it.id));
+    void Promise.all(
+      missing.map((it) => enrichLink(it.id, it.url!, it.metadata)),
+    ).then(refresh);
+  }, [allItems, refresh]);
 
   async function setRead(it: Item, rs: ReadState) {
-    await supabase
-      .from("items")
-      .update({ metadata: { ...it.metadata, read_state: rs } })
-      .eq("id", it.id);
-    load();
+    await change(
+      it.id,
+      { workflow: { read_state: rs } },
+      "읽기 상태를 저장했어요.",
+    );
   }
   async function toggleFav(it: Item) {
-    await supabase
-      .from("items")
-      .update({ is_favorite: !it.is_favorite })
-      .eq("id", it.id);
-    load();
+    await change(
+      it.id,
+      { fields: { is_favorite: !it.is_favorite } },
+      "즐겨찾기를 변경했어요.",
+    );
   }
   async function archive(it: Item) {
-    await supabase.from("items").update({ is_archived: true }).eq("id", it.id);
-    load();
+    await change(
+      it.id,
+      { fields: { is_archived: true } },
+      "링크를 보관했어요.",
+    );
   }
-
   async function remove(it: Item) {
-    await supabase.from("items").delete().eq("id", it.id);
+    const { error } = await supabase
+      .from("items")
+      .delete()
+      .eq("id", it.id)
+      .eq("user_id", userId);
+    if (error) {
+      reportError("삭제하지 못했어요. 다시 시도해주세요.");
+      return;
+    }
     setConfirmId(null);
-    load();
+    await refresh();
   }
 
-  if (!items) return <SystemLine>불러오는 중…</SystemLine>;
+  if (!loaded) return <SystemLine>불러오는 중…</SystemLine>;
 
   const shown = items.filter((it) => {
     if (filter === "all") return true;
     // 과거 'reading' 상태는 '읽음'으로 취급
-    const rs = it.metadata?.read_state === "unread" || !it.metadata?.read_state
-      ? "unread"
-      : "read";
+    const rs =
+      it.metadata?.read_state === "unread" || !it.metadata?.read_state
+        ? "unread"
+        : "read";
     return rs === filter;
   });
 
@@ -119,7 +121,7 @@ export default function LinksPage() {
         </div>
       </div>
 
-      <div style={{ columnCount: 3, columnGap: "12px" }}>
+      <div className="columns-1 gap-3 sm:columns-2 md:columns-3">
         {shown.map((it) => {
           const m = it.metadata ?? {};
           const rs = (m.read_state ?? "unread") as ReadState;
@@ -134,6 +136,12 @@ export default function LinksPage() {
                 (rs === "read" ? "opacity-60" : "")
               }
             >
+              <button
+                onClick={() => openItem(it.id)}
+                className="min-h-11 w-full px-3 text-left text-xs text-signal-600"
+              >
+                상세 · 메모 보기
+              </button>
               {m.image ? (
                 // eslint-disable-next-line @next/next/no-img-element
                 <img
@@ -206,8 +214,7 @@ export default function LinksPage() {
                         } else {
                           setConfirmId(it.id);
                           setTimeout(
-                            () =>
-                              setConfirmId((c) => (c === it.id ? null : c)),
+                            () => setConfirmId((c) => (c === it.id ? null : c)),
                             2500,
                           );
                         }

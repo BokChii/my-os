@@ -1,7 +1,9 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
-import { Plus, Archive, ArchiveRestore, Check, X, Pencil } from "lucide-react";
+import { Plus, Archive, ArchiveRestore, Check, Pencil } from "lucide-react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useItems } from "@/components/item-workspace";
 import { supabase } from "@/lib/supabase/client";
 import { useProject } from "@/components/app-shell";
 import { SystemLine } from "@/components/system-line";
@@ -20,6 +22,8 @@ type ProjectRow = Project & { is_archived?: boolean };
 
 export default function ProjectsPage() {
   const { userId } = useProject();
+  const router = useRouter();
+  const { reportError } = useItems();
   const [projects, setProjects] = useState<ProjectRow[] | null>(null);
   const [showArchived, setShowArchived] = useState(false);
   const [newName, setNewName] = useState("");
@@ -47,19 +51,26 @@ export default function ProjectsPage() {
   }, []);
 
   useEffect(() => {
-    load();
+    // Fetch projects asynchronously on mount.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    void load();
   }, [load]);
 
   async function addProject() {
     const name = newName.trim();
     if (!name || !userId) return;
     const maxOrder = Math.max(0, ...(projects ?? []).map((p) => p.sort_order));
-    await supabase.from("projects").insert({
+    const { error } = await supabase.from("projects").insert({
       user_id: userId,
       name,
       color: COLORS[0],
       sort_order: maxOrder + 1,
     });
+    if (error) {
+      reportError("프로젝트를 저장하지 못했어요.");
+      return;
+    }
+    router.refresh();
     setNewName("");
     load();
   }
@@ -70,21 +81,42 @@ export default function ProjectsPage() {
       setEditingId(null);
       return;
     }
-    await supabase.from("projects").update({ name }).eq("id", id);
+    const { error } = await supabase
+      .from("projects")
+      .update({ name })
+      .eq("id", id);
+    if (error) {
+      reportError("프로젝트 이름을 저장하지 못했어요.");
+      return;
+    }
+    router.refresh();
     setEditingId(null);
     load();
   }
 
   async function setColor(id: string, color: string) {
-    await supabase.from("projects").update({ color }).eq("id", id);
+    const { error } = await supabase
+      .from("projects")
+      .update({ color })
+      .eq("id", id);
+    if (error) {
+      reportError("색상을 저장하지 못했어요.");
+      return;
+    }
+    router.refresh();
     load();
   }
 
   async function toggleArchive(p: ProjectRow) {
-    await supabase
+    const { error } = await supabase
       .from("projects")
       .update({ is_archived: !p.is_archived })
       .eq("id", p.id);
+    if (error) {
+      reportError("보관 상태를 저장하지 못했어요.");
+      return;
+    }
+    router.refresh();
     load();
   }
 

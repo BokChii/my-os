@@ -1,6 +1,6 @@
 "use client";
 import { useState } from "react";
-import { supabase } from "@/lib/supabase/client";
+import { useItems } from "./item-workspace";
 import { useProject } from "@/components/app-shell";
 
 // 항목의 프로젝트를 바꾸는 인라인 pill+드롭다운.
@@ -15,13 +15,20 @@ export function ProjectPicker({
   onChanged?: (newProjectId: string | null) => void;
 }) {
   const { projects } = useProject();
+  const { change } = useItems();
   const [open, setOpen] = useState(false);
   const current = projects.find((p) => p.id === projectId);
 
   async function pick(id: string | null) {
-    setOpen(false);
-    await supabase.from("items").update({ project_id: id }).eq("id", itemId);
-    onChanged?.(id);
+    const result = await change(
+      itemId,
+      { fields: { project_id: id } },
+      "프로젝트를 변경했어요.",
+    );
+    if (result) {
+      setOpen(false);
+      onChanged?.(id);
+    }
   }
 
   return (
@@ -32,7 +39,7 @@ export function ProjectPicker({
           setOpen((v) => !v);
         }}
         className={
-          "rounded-full px-2 py-0.5 font-mono text-[10px] transition " +
+          "min-h-9 rounded-full px-2 py-0.5 font-mono text-[10px] transition " +
           (current
             ? "bg-signal-50 text-signal-800"
             : "border-[0.5px] border-dashed border-ink-300 text-ink-400 hover:border-signal-400 hover:text-signal-600")
@@ -56,10 +63,7 @@ export function ProjectPicker({
 
       {open && (
         <>
-          <div
-            className="fixed inset-0 z-10"
-            onClick={() => setOpen(false)}
-          />
+          <div className="fixed inset-0 z-10" onClick={() => setOpen(false)} />
           <div className="absolute right-0 z-20 mt-1 min-w-[140px] rounded-card border-[0.5px] border-ink-200 bg-ink-0 py-1 shadow-sm">
             <button
               onClick={() => pick(null)}

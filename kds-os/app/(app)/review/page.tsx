@@ -1,7 +1,17 @@
 "use client";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { ChevronLeft, ChevronRight, CircleCheck } from "lucide-react";
-import { supabase } from "@/lib/supabase/client";
+import { useItems } from "@/components/item-workspace";
+import { ItemMemoButton } from "@/components/item-memos";
+import { WorkflowRow } from "@/components/workflow-row";
+import {
+  completionDate,
+  itemDates,
+  isWaiting,
+  needsFollowUp,
+} from "@/lib/item-workflow";
+import { localDate, addDays } from "@/lib/dates";
+import { useToday } from "@/lib/use-today";
 import { useProject } from "@/components/app-shell";
 import { SystemLine } from "@/components/system-line";
 import type { Item, Project } from "@/types/db";
@@ -39,64 +49,48 @@ export default function WeeklyReview() {
   }, [projects]);
 
   const [weekOffset, setWeekOffset] = useState(0);
-  const [items, setItems] = useState<Item[]>([]);
-  const [reviews, setReviews] = useState<Item[]>([]);
-  const [linkCount, setLinkCount] = useState(0);
-  const [clearedDays, setClearedDays] = useState(0);
-  const [loaded, setLoaded] = useState(false);
-
+  const { items: allItems, loaded, openItem, change } = useItems();
+  const today = useToday();
   const { wStart, wEnd } = weekRange(weekOffset);
-
-  const load = useCallback(async () => {
-    const { data: its } = await supabase
-      .from("items")
-      .select("*")
-      .eq("is_archived", false)
-      .neq("type", "review")
-      .or(
-        `and(due_date.gte.${wStart},due_date.lte.${wEnd}),and(focus_date.gte.${wStart},focus_date.lte.${wEnd})`,
-      );
-    setItems((its as Item[]) ?? []);
-
-    const { data: revs } = await supabase
-      .from("items")
-      .select("*")
-      .eq("type", "review")
-      .eq("is_archived", false)
-      .gte("due_date", wStart)
-      .lte("due_date", wEnd)
-      .order("due_date", { ascending: true })
-      .order("created_at", { ascending: true });
-    setReviews((revs as Item[]) ?? []);
-
-    const { count } = await supabase
-      .from("items")
-      .select("id", { count: "exact", head: true })
-      .eq("type", "link")
-      .gte("created_at", `${wStart}T00:00:00`)
-      .lte("created_at", `${wEnd}T23:59:59`);
-    setLinkCount(count ?? 0);
-
-    const { data: logs } = await supabase
-      .from("daily_logs")
-      .select("log_date,cleared")
-      .gte("log_date", wStart)
-      .lte("log_date", wEnd);
-    setClearedDays(
-      ((logs as { cleared: boolean }[]) ?? []).filter((l) => l.cleared).length,
-    );
-
-    setLoaded(true);
-  }, [wStart, wEnd]);
-
-  useEffect(() => {
-    load();
-  }, [load]);
-
+  const within = (day: string | null) => !!day && day >= wStart && day <= wEnd;
+  const items = allItems.filter((it) => it.type !== "review");
+  const reviews = allItems
+    .filter((it) => it.type === "review" && within(it.due_date))
+    .sort((a, b) => (a.due_date ?? "").localeCompare(b.due_date ?? ""));
+  const done = items.filter((it) => within(completionDate(it)));
+  const legacyDone = items.filter(
+    (it) =>
+      it.status === "done" && !completionDate(it) && itemDates(it).some(within),
+  );
+  const undone = items.filter(
+    (it) => it.status !== "done" && itemDates(it).some(within),
+  );
+  const linkCount = items.filter(
+    (it) => it.type === "link" && within(localDate(new Date(it.created_at))),
+  ).length;
+  const completedDays = new Set(done.map(completionDate)).size;
+  const followUps = items.filter((it) => needsFollowUp(it, today));
+  const toPlan = items.filter(
+    (it) =>
+      it.status !== "done" &&
+      !it.routine_id &&
+      !isWaiting(it) &&
+      !needsFollowUp(it, today) &&
+      !(it.focus_date && it.focus_date > today) &&
+      ((it.focus_date && it.focus_date <= today) ||
+        (it.due_date && it.due_date <= today) ||
+        (!it.focus_date && !it.due_date && it.type === "task")),
+  );
+  const nextMonday = addDays(weekRange(0).wEnd, 1);
+  const nextSunday = addDays(nextMonday, 6);
+  const nextWeek = items.filter(
+    (it) =>
+      it.status !== "done" &&
+      !!it.focus_date &&
+      it.focus_date >= nextMonday &&
+      it.focus_date <= nextSunday,
+  );
   if (!loaded) return <SystemLine>불러오는 중…</SystemLine>;
-
-  const done = items.filter((it) => it.status === "done");
-  const undone = items.filter((it) => it.status !== "done");
 
   // 프로젝트별 완료 분포
   const dist: Record<string, number> = {};
@@ -125,8 +119,9 @@ export default function WeeklyReview() {
         </SystemLine>
         <div className="flex items-center gap-1">
           <button
+            aria-label="이전 주"
             onClick={() => setWeekOffset((w) => w - 1)}
-            className="rounded p-0.5 text-ink-400 hover:text-signal-600"
+            className="flex h-11 w-11 items-center justify-center rounded text-ink-400 hover:text-signal-600"
           >
             <ChevronLeft className="h-4 w-4" />
           </button>
@@ -139,20 +134,88 @@ export default function WeeklyReview() {
             </button>
           )}
           <button
+            aria-label="다음 주"
             onClick={() => setWeekOffset((w) => w + 1)}
             disabled={weekOffset >= 0}
-            className="rounded p-0.5 text-ink-400 hover:text-signal-600 disabled:opacity-30"
+            className="flex h-11 w-11 items-center justify-center rounded text-ink-400 hover:text-signal-600 disabled:opacity-30"
           >
             <ChevronRight className="h-4 w-4" />
           </button>
         </div>
       </div>
 
+      {weekOffset === 0 && (
+        <section className="rounded-panel border border-signal-400 bg-signal-50/40 p-4">
+          <h2 className="text-sm font-medium text-signal-800">다음 주 준비</h2>
+          <p className="mt-1 mb-3 text-xs leading-relaxed text-ink-500">
+            남은 일을 확인하고 다음 일정을 정하세요. 다음 주로 옮겨도 마감일과
+            메모는 유지돼요.
+          </p>
+          {followUps.length > 0 && (
+            <>
+              <h3 className="my-2 text-xs text-ink-700">
+                확인 날짜가 된 항목 · {followUps.length}
+              </h3>
+              <ul className="space-y-2">
+                {followUps.map((it) => (
+                  <WorkflowRow key={it.id} item={it} today={today} action />
+                ))}
+              </ul>
+            </>
+          )}
+          <h3 className="my-3 text-xs text-ink-700">
+            일정을 정할 항목 · {toPlan.length}
+          </h3>
+          {!toPlan.length && (
+            <p className="text-xs text-ink-500">다시 정할 일정이 없어요.</p>
+          )}
+          <ul className="space-y-2">
+            {toPlan.map((it) => (
+              <li
+                key={it.id}
+                className="rounded-card border border-ink-200 bg-ink-0 px-3 py-2"
+              >
+                <div className="flex items-center gap-2">
+                  <ItemMemoButton item={it} onClick={() => openItem(it.id)} />
+                  <button
+                    onClick={() =>
+                      void change(
+                        it.id,
+                        {
+                          fields: { focus_date: nextMonday, status: "active" },
+                          workflow: { waiting: false, follow_up_date: null },
+                        },
+                        "다음 주 월요일로 일정을 정했어요.",
+                      )
+                    }
+                    className="min-h-11 shrink-0 rounded border border-ink-200 px-2 text-xs text-signal-600"
+                  >
+                    다음 주로
+                  </button>
+                </div>
+                {it.due_date && (
+                  <p className="text-xs text-ink-500">마감 {it.due_date}</p>
+                )}
+              </li>
+            ))}
+          </ul>
+          <details className="mt-3">
+            <summary className="cursor-pointer py-2 text-xs text-ink-700">
+              다음 주 실행 예정 · {nextWeek.length}개
+            </summary>
+            <ul className="space-y-2">
+              {nextWeek.map((it) => (
+                <WorkflowRow key={it.id} item={it} today={today} />
+              ))}
+            </ul>
+          </details>
+        </section>
+      )}
       {/* 숫자 요약 */}
       <div className="grid grid-cols-3 gap-2">
         {[
           { label: "완료", value: done.length },
-          { label: "미션 클리어", value: `${clearedDays}일` },
+          { label: "완료 기록이 있는 날", value: `${completedDays}일` },
           { label: "저장한 링크", value: linkCount },
         ].map((m) => (
           <div
@@ -167,6 +230,25 @@ export default function WeeklyReview() {
         ))}
       </div>
 
+      <p className="text-xs leading-relaxed text-ink-500">
+        완료 통계는 실제 완료일 기준이에요. 업데이트 이전 항목 중 완료일이 없는
+        기록은 아래에 따로 표시합니다.
+      </p>
+      {legacyDone.length > 0 && (
+        <details>
+          <summary className="cursor-pointer py-2 text-xs text-ink-500">
+            완료일 미기록 · 이 주에 예정됐던 기존 완료 항목 {legacyDone.length}
+            개
+          </summary>
+          <ul>
+            {legacyDone.map((it) => (
+              <li key={it.id}>
+                <ItemMemoButton item={it} onClick={() => openItem(it.id)} />
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
       {/* 프로젝트별 분포 */}
       <div>
         <p className="mb-2 font-mono text-[11px] tracking-wide text-ink-400">
@@ -179,8 +261,10 @@ export default function WeeklyReview() {
         ) : (
           <div className="flex flex-col gap-1.5">
             {distSorted.map(([key, n]) => {
-              const name = key === "__none" ? "미지정" : (projName[key] ?? "미지정");
-              const color = key === "__none" ? "#CBC9C1" : (projColor[key] ?? "#9C9A90");
+              const name =
+                key === "__none" ? "미지정" : (projName[key] ?? "미지정");
+              const color =
+                key === "__none" ? "#CBC9C1" : (projColor[key] ?? "#9C9A90");
               return (
                 <div key={key} className="flex items-center gap-2">
                   <span className="w-24 shrink-0 truncate text-sm text-ink-700">
@@ -225,11 +309,9 @@ export default function WeeklyReview() {
                 >
                   <CircleCheck className="h-4 w-4 shrink-0 text-success" />
                   <span className="shrink-0 font-mono text-[10px] text-ink-400">
-                    {monthDay(it.focus_date ?? it.due_date ?? wStart)}
+                    {monthDay(completionDate(it) ?? wStart)}
                   </span>
-                  <span className="flex-1 truncate text-ink-700">
-                    {it.title}
-                  </span>
+                  <ItemMemoButton item={it} onClick={() => openItem(it.id)} />
                   {it.project_id && projName[it.project_id] && (
                     <span className="shrink-0 rounded-full bg-signal-50 px-2 py-0.5 font-mono text-[10px] text-signal-800">
                       {projName[it.project_id]}
@@ -247,9 +329,7 @@ export default function WeeklyReview() {
           이번 주 회고 · {reviews.length}개
         </p>
         {reviews.length === 0 ? (
-          <p className="font-mono text-[12px] text-ink-400">
-            남긴 회고 없음
-          </p>
+          <p className="font-mono text-[12px] text-ink-400">남긴 회고 없음</p>
         ) : (
           <div className="rounded-panel border-[0.5px] border-ink-200 bg-ink-0 p-4">
             <div className="flex flex-col gap-3">
@@ -290,7 +370,7 @@ export default function WeeklyReview() {
                 key={it.id}
                 className="flex items-center gap-2 rounded-card border-[0.5px] border-ink-200 bg-ink-0 px-3.5 py-2 text-sm text-ink-700"
               >
-                <span className="flex-1 truncate">{it.title}</span>
+                <ItemMemoButton item={it} onClick={() => openItem(it.id)} />
                 {it.project_id && projName[it.project_id] && (
                   <span className="shrink-0 rounded-full bg-signal-50 px-2 py-0.5 font-mono text-[10px] text-signal-800">
                     {projName[it.project_id]}
@@ -300,7 +380,7 @@ export default function WeeklyReview() {
             ))}
           </ul>
           <p className="mt-2 font-mono text-[11px] text-ink-400">
-            다음 주 today의 이월 배너에서 가져올 수 있어요.
+            제목을 눌러 실행 예정일·대기·다시 확인 날짜를 정할 수 있어요.
           </p>
         </div>
       )}
