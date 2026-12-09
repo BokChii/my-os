@@ -22,6 +22,7 @@ import { SystemLine } from "@/components/system-line";
 import { ProjectPicker } from "@/components/project-picker";
 import { TimePicker, fmtTime } from "@/components/time-picker";
 import { RoutineManager } from "@/components/routine-manager";
+import { ItemMemoButton, ItemMemosDialog } from "@/components/item-memos";
 import type { Item, Project, Routine } from "@/types/db";
 
 function fmt(d: Date) {
@@ -54,6 +55,7 @@ function TodoRow({
   isDueToday,
   onToggle,
   onProjectChange,
+  onOpenMemos,
 }: {
   item: Item;
   index: number;
@@ -61,6 +63,7 @@ function TodoRow({
   isDueToday: boolean;
   onToggle: (it: Item) => void;
   onProjectChange: () => void;
+  onOpenMemos: (item: Item) => void;
 }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } =
     useSortable({ id: item.id });
@@ -102,14 +105,7 @@ function TodoRow({
       {item.routine_id && (
         <Repeat className="h-3 w-3 shrink-0 text-ink-300" />
       )}
-      <span
-        className={
-          "flex-1 truncate text-sm " +
-          (done ? "text-ink-400 line-through" : "text-ink-700")
-        }
-      >
-        {item.title}
-      </span>
+      <ItemMemoButton item={item} onClick={() => onOpenMemos(item)} />
       {isDueToday && !done && (
         <span className="shrink-0 rounded-full border-[0.5px] border-warning px-2 py-0.5 font-mono text-[10px] text-warning">
           오늘 마감
@@ -163,6 +159,8 @@ export default function CommandCenter() {
   const [routineOpen, setRoutineOpen] = useState(false);
   const [slotText, setSlotText] = useState("");
   const [loaded, setLoaded] = useState(false);
+  const [memoItem, setMemoItem] = useState<Item | null>(null);
+  const [memoDrafts, setMemoDrafts] = useState<Record<string, string>>({});
 
   const today = todayStr();
   const sensors = useSensors(
@@ -336,7 +334,7 @@ export default function CommandCenter() {
     const { data: wk } = await proj(
       supabase
         .from("items")
-        .select("id,title,type,project_id,due_date,focus_date,status,start_at,end_at")
+        .select("id,title,type,project_id,due_date,focus_date,status,start_at,end_at,metadata")
         .eq("is_archived", false)
         .neq("type", "review")
         .or(
@@ -509,6 +507,14 @@ export default function CommandCenter() {
     loadWeek();
   }
 
+  function updateMemoMetadata(id: string, metadata: Item["metadata"]) {
+    const update = (items: Item[]) => items.map((it) => it.id === id ? { ...it, metadata } : it);
+    setTodos(update);
+    setDoneToday(update);
+    setOverdue(update);
+    setWeek((prev) => Object.fromEntries(Object.entries(prev).map(([date, items]) => [date, update(items)])));
+  }
+
   if (!loaded) return <SystemLine>불러오는 중…</SystemLine>;
 
   const dueTodaySet = new Set(
@@ -571,9 +577,7 @@ export default function CommandCenter() {
                 <span className="font-mono text-[10px] text-ink-400">
                   {monthDay(it.focus_date!)}
                 </span>
-                <span className="flex-1 truncate text-sm text-ink-700">
-                  {it.title}
-                </span>
+                <ItemMemoButton item={it} onClick={() => setMemoItem(it)} />
                 <button
                   onClick={() => carryOne(it)}
                   className="shrink-0 rounded border-[0.5px] border-ink-200 px-2 py-0.5 font-mono text-[11px] text-ink-500 hover:border-signal-400 hover:text-signal-600"
@@ -632,6 +636,7 @@ export default function CommandCenter() {
                   isTop={i < 3}
                   isDueToday={dueTodaySet.has(it.id)}
                   onToggle={toggleDone}
+                  onOpenMemos={setMemoItem}
                   onProjectChange={() => {
                     loadToday();
                     loadWeek();
@@ -686,9 +691,7 @@ export default function CommandCenter() {
                   key={it.id}
                   className="flex items-center gap-2 rounded-card border-[0.5px] border-ink-200 bg-ink-0 px-3 py-2"
                 >
-                  <span className="flex-1 truncate text-sm text-ink-400 line-through">
-                    {it.title}
-                  </span>
+                  <ItemMemoButton item={it} onClick={() => setMemoItem(it)} />
                   <button onClick={() => toggleDone(it)}>
                     <CircleCheck className="h-[18px] w-[18px] text-success" />
                   </button>
@@ -813,16 +816,7 @@ export default function CommandCenter() {
                     <span className="font-mono text-[10px] text-ink-400">
                       {it.type}
                     </span>
-                    <span
-                      className={
-                        "flex-1 truncate " +
-                        (it.status === "done"
-                          ? "text-ink-400 line-through"
-                          : "text-ink-700")
-                      }
-                    >
-                      {it.title}
-                    </span>
+                    <ItemMemoButton item={it} onClick={() => setMemoItem(it)} />
                     {it.start_at && (
                       <span className="shrink-0 font-mono text-[10px] text-ink-400">
                         {fmtTime(it.start_at)}
@@ -855,6 +849,18 @@ export default function CommandCenter() {
           </div>
         )}
       </div>
+
+      {memoItem && (
+        <ItemMemosDialog
+          key={memoItem.id}
+          item={memoItem}
+          userId={userId}
+          draft={memoDrafts[memoItem.id] ?? ""}
+          onDraftChange={(value) => setMemoDrafts((prev) => ({ ...prev, [memoItem.id]: value }))}
+          onSaved={(metadata) => updateMemoMetadata(memoItem.id, metadata)}
+          onClose={() => setMemoItem(null)}
+        />
+      )}
 
       <div className="rounded-panel border-[0.5px] border-ink-200 bg-ink-0 p-4">
         <p className="mb-3 font-mono text-[11px] tracking-wide text-ink-400">
