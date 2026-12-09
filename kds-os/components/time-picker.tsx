@@ -1,7 +1,7 @@
 "use client";
 import { useState } from "react";
 import { Clock } from "lucide-react";
-import { supabase } from "@/lib/supabase/client";
+import { useItems } from "./item-workspace";
 
 export function fmtTime(iso: string | null) {
   if (!iso) return null;
@@ -26,6 +26,7 @@ export function TimePicker({
   endAt: string | null;
   onChanged?: () => void;
 }) {
+  const { change } = useItems();
   const [open, setOpen] = useState(false);
   const start = fmtTime(startAt);
   const end = fmtTime(endAt);
@@ -34,17 +35,24 @@ export function TimePicker({
     const value = hhmm
       ? new Date(`${dateAnchor}T${hhmm}:00`).toISOString()
       : null;
-    await supabase.from("items").update({ [field]: value }).eq("id", itemId);
-    onChanged?.();
+    const result = await change(
+      itemId,
+      { fields: { [field]: value } },
+      "시간을 저장했어요.",
+    );
+    if (result) onChanged?.();
   }
 
   async function clear() {
-    await supabase
-      .from("items")
-      .update({ start_at: null, end_at: null })
-      .eq("id", itemId);
-    setOpen(false);
-    onChanged?.();
+    const result = await change(
+      itemId,
+      { fields: { start_at: null, end_at: null } },
+      "시간을 지웠어요.",
+    );
+    if (result) {
+      setOpen(false);
+      onChanged?.();
+    }
   }
 
   return (
@@ -57,11 +65,17 @@ export function TimePicker({
         className={
           start
             ? "rounded-full bg-ink-100 px-2 py-0.5 font-mono text-[10px] text-ink-500 hover:text-signal-600"
-            : "flex h-5 w-5 items-center justify-center rounded text-ink-300 hover:text-signal-600"
+            : "flex h-9 w-9 items-center justify-center rounded text-ink-300 hover:text-signal-600"
         }
         title="시간 지정"
       >
-        {start ? (end ? `${start}~${end}` : start) : (
+        {start ? (
+          end ? (
+            `${start}~${end}`
+          ) : (
+            start
+          )
+        ) : (
           <Clock className="h-3.5 w-3.5" />
         )}
       </button>

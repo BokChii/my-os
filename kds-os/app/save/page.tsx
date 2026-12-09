@@ -1,12 +1,15 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { supabase } from "@/lib/supabase/client";
 import { enrichLink } from "@/lib/enrich";
 
 export default function Save() {
   const [msg, setMsg] = useState("저장 중…");
 
+  const started = useRef(false);
   useEffect(() => {
+    if (started.current) return;
+    started.current = true;
     (async () => {
       const params = new URLSearchParams(location.search);
       const url = params.get("url");
@@ -22,7 +25,7 @@ export default function Save() {
         setMsg("로그인이 필요해요. 앱에서 먼저 로그인하세요.");
         return;
       }
-      const { data } = await supabase
+      const { data, error } = await supabase
         .from("items")
         .insert({
           user_id: user.id,
@@ -34,6 +37,10 @@ export default function Save() {
         })
         .select("id")
         .single();
+      if (error || !data) {
+        setMsg("저장하지 못했어요. 이 창을 새로고침해서 다시 시도해주세요.");
+        return;
+      }
       if (data) enrichLink(data.id, url, { read_state: "unread" });
       setMsg("저장됨 ✓");
       setTimeout(() => window.close(), 900);

@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   Home,
@@ -25,6 +25,8 @@ import {
   CommandList,
 } from "@/components/ui/command";
 import { supabase } from "@/lib/supabase/client";
+import { useItems } from "./item-workspace";
+import { localDate } from "@/lib/dates";
 import type { Item, Project } from "@/types/db";
 
 function parse(raw: string) {
@@ -35,12 +37,21 @@ function parse(raw: string) {
       url: m[0],
       title: raw.replace(m[0], "").trim() || m[0],
     };
-  return { type: "task" as const, url: null as string | null, title: raw.trim() };
+  return {
+    type: "task" as const,
+    url: null as string | null,
+    title: raw.trim(),
+  };
 }
 
 const PAGES = [
   { href: "/", label: "today", icon: Home, keywords: ["today", "홈", "오늘"] },
-  { href: "/inbox", label: "inbox", icon: Inbox, keywords: ["inbox", "인박스"] },
+  {
+    href: "/inbox",
+    label: "inbox",
+    icon: Inbox,
+    keywords: ["inbox", "인박스"],
+  },
   { href: "/links", label: "links", icon: Link2, keywords: ["links", "링크"] },
   {
     href: "/projects",
@@ -82,46 +93,31 @@ export function CommandPalette({
   activeProject: string | null;
 }) {
   const router = useRouter();
+  const { items, openItem, refresh, reportError } = useItems();
+  const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
   const [raw, setRaw] = useState("");
   const [projectId, setProjectId] = useState<string | null>(activeProject);
   const [due, setDue] = useState("");
   const [time, setTime] = useState("");
   const [saved, setSaved] = useState(false);
-  const [results, setResults] = useState<Item[]>([]);
-  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  // 팔레트 열 때 활성 프로젝트 반영, 닫을 때 입력 초기화
-  useEffect(() => {
-    if (open) setProjectId(activeProject);
-    else {
-      setRaw("");
-      setDue("");
-      setTime("");
-    }
-  }, [open, activeProject]);
-
-  // 2글자 이상 입력 시 300ms 디바운스로 제목 검색
-  useEffect(() => {
-    if (debounceRef.current) clearTimeout(debounceRef.current);
-    const query = raw.trim();
-    if (query.length < 2 || /^https?:\/\//.test(query)) {
-      setResults([]);
-      return;
-    }
-    debounceRef.current = setTimeout(async () => {
-      const { data } = await supabase
-        .from("items")
-        .select("id,type,title,url,project_id,focus_date,status")
-        .eq("is_archived", false)
-        .ilike("title", `%${query}%`)
-        .order("created_at", { ascending: false })
-        .limit(8);
-      setResults((data as Item[]) ?? []);
-    }, 300);
-    return () => {
-      if (debounceRef.current) clearTimeout(debounceRef.current);
-    };
-  }, [raw]);
+  const results =
+    raw.trim().length < 2
+      ? []
+      : items
+          .filter((it) =>
+            [
+              it.title,
+              it.content,
+              it.metadata?.next_action,
+              ...(it.metadata?.memos ?? []).map((m) => m.body),
+            ]
+              .filter(Boolean)
+              .some((text) =>
+                text!.toLowerCase().includes(raw.trim().toLowerCase()),
+              ),
+          )
+          .slice(0, 20);
 
   const q = raw.trim().toLowerCase();
   const preview = parse(raw);
@@ -141,88 +137,82 @@ export function CommandPalette({
 
   function openResult(it: Item) {
     onOpenChange(false);
-    if (it.type === "link" && it.url) {
-      window.open(it.url, "_blank");
-      return;
-    }
-    if (it.type === "task") {
-      const d = it.focus_date ?? it.due_date;
-      if (!d) {
-        router.push("/inbox");
-        return;
-      }
-      const off = new Date().getTimezoneOffset();
-      const todayIso = new Date(Date.now() - off * 60000)
-        .toISOString()
-        .slice(0, 10);
-      if (d === todayIso) {
-        router.push("/");
-      } else {
-        // 같은 페이지(today)에 있을 때도 확실히 반영되도록 전체 이동
-        window.location.assign(`/?date=${d}`);
-      }
-      return;
-    }
-    if (it.type === "template") {
-      router.push("/templates");
-      return;
-    }
-    // note / review / event
-    if (it.project_id) {
-      router.push(`/projects/${it.project_id}`);
-    } else {
-      router.push(it.type === "review" ? "/" : "/inbox");
-    }
+    openItem(it.id);
   }
 
   const resultIcon = (t: Item["type"]) =>
-    t === "link" ? Link2
-    : t === "note" ? FileText
-    : t === "review" ? MessageSquare
-    : Circle;
+    t === "link"
+      ? Link2
+      : t === "note"
+        ? FileText
+        : t === "review"
+          ? MessageSquare
+          : Circle;
 
   async function save() {
-    if (!raw.trim()) return;
+    if (!raw.trim() || savingRef.current) return;
+    savingRef.current = true;
+    setSaving(true);
     const p = parse(raw);
-    const off = new Date().getTimezoneOffset();
-    const todayIso = new Date(Date.now() - off * 60000)
-      .toISOString()
-      .slice(0, 10);
-    // 시간만 있고 날짜가 없으면 오늘로
-    const dateFor = due || (time ? todayIso : null);
-    const startAt = time && dateFor
-      ? new Date(`${dateFor}T${time}:00`).toISOString()
-      : null;
-    await supabase.from("items").insert({
-      user_id: userId,
-      type: p.type,
-      title: p.title,
-      url: p.url,
-      project_id: projectId,
-      due_date: dateFor,
-      start_at: startAt,
-      status: "inbox",
-      ...(p.type === "link" ? { metadata: { read_state: "unread" } } : {}),
-    });
-    setRaw("");
-    setDue("");
-    setTime("");
-    setSaved(true);
-    setTimeout(() => setSaved(false), 1400);
+    const dateFor = due || (time ? localDate() : null);
+    const startAt =
+      time && dateFor ? new Date(`${dateFor}T${time}:00`).toISOString() : null;
+    try {
+      const { error } = await supabase
+        .from("items")
+        .insert({
+          user_id: userId,
+          type: p.type,
+          title: p.title,
+          url: p.url,
+          project_id: projectId,
+          due_date: dateFor,
+          start_at: startAt,
+          status: "inbox",
+          ...(p.type === "link" ? { metadata: { read_state: "unread" } } : {}),
+        });
+      if (error) throw error;
+      setRaw("");
+      setDue("");
+      setTime("");
+      setSaved(true);
+      await refresh();
+    } catch {
+      reportError(
+        "저장하지 못했어요. 입력 내용을 유지했으니 다시 시도해주세요.",
+      );
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!savingRef.current) onOpenChange(next);
+      }}
+    >
       <DialogContent className="max-w-lg gap-0 overflow-hidden rounded-panel border-[0.5px] border-ink-200 bg-ink-0 p-0">
         <DialogTitle className="sr-only">명령 팔레트</DialogTitle>
         <Command shouldFilter={false} className="bg-transparent">
           <CommandInput
             autoFocus
             value={raw}
-            onValueChange={setRaw}
+            disabled={saving}
+            onValueChange={(value) => {
+              setRaw(value);
+              setSaved(false);
+            }}
             placeholder="무엇이든… (할 일·URL 입력, 또는 이동할 곳)"
             className="text-[15px]"
           />
+          {saved && (
+            <p role="status" className="px-3 py-2 text-xs text-success">
+              저장했어요.
+            </p>
+          )}
           <CommandList className="max-h-[320px]">
             <CommandEmpty className="py-5 text-center font-mono text-[12px] text-ink-400">
               결과 없음
@@ -238,6 +228,7 @@ export function CommandPalette({
               >
                 <CommandItem
                   value={`__capture_${raw}`}
+                  disabled={saving}
                   onSelect={save}
                   className="gap-2"
                 >
@@ -260,7 +251,7 @@ export function CommandPalette({
               <CommandGroup
                 heading={
                   <span className="font-mono text-[10px] tracking-wide text-ink-400">
-                    검색 결과
+                    제목·메모 검색 (최대 20개)
                   </span>
                 }
               >
@@ -354,6 +345,7 @@ export function CommandPalette({
           {hasInput && (
             <div className="flex flex-wrap items-center gap-2 border-t-[0.5px] border-ink-200 px-3 py-2.5">
               <select
+                aria-label="프로젝트"
                 value={projectId ?? ""}
                 onChange={(e) => setProjectId(e.target.value || null)}
                 className="h-7 min-w-0 flex-1 rounded border-[0.5px] border-ink-200 bg-ink-0 px-2 text-xs text-ink-500 outline-none"
@@ -366,6 +358,7 @@ export function CommandPalette({
                 ))}
               </select>
               <input
+                aria-label="마감일"
                 type="date"
                 value={due}
                 onChange={(e) => setDue(e.target.value)}

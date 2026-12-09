@@ -1,7 +1,10 @@
 "use client";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
-import { supabase } from "@/lib/supabase/client";
+import { useItems } from "@/components/item-workspace";
+import { ItemMemoButton } from "@/components/item-memos";
+import { itemDates } from "@/lib/item-workflow";
+import { useToday } from "@/lib/use-today";
 import { useProject } from "@/components/app-shell";
 import { SystemLine } from "@/components/system-line";
 import { fmtTime } from "@/components/time-picker";
@@ -11,7 +14,6 @@ function fmt(d: Date) {
   const off = d.getTimezoneOffset();
   return new Date(d.getTime() - off * 60000).toISOString().slice(0, 10);
 }
-const todayStr = () => fmt(new Date());
 const monthDay = (iso: string) => {
   const [, m, d] = iso.split("-");
   return `${Number(m)}.${Number(d)}`;
@@ -51,56 +53,26 @@ export default function CalendarPage() {
   const now = new Date();
   const [year, setYear] = useState(now.getFullYear());
   const [month, setMonth] = useState(now.getMonth()); // 0-based
-  const [items, setItems] = useState<Record<string, Item[]>>({});
-  const [reviews, setReviews] = useState<Record<string, Item[]>>({});
+  const { items: allItems, loaded, openItem } = useItems();
+  const items: Record<string, Item[]> = {};
+  const reviews: Record<string, Item[]> = {};
   const [selectedDay, setSelectedDay] = useState<string | null>(null);
-  const [loaded, setLoaded] = useState(false);
 
-  const today = todayStr();
+  const today = useToday();
   const cells = useMemo(() => monthGrid(year, month), [year, month]);
   const rangeStart = fmt(cells[0].date);
   const rangeEnd = fmt(cells[cells.length - 1].date);
 
-  const load = useCallback(async () => {
-    const { data: its } = await supabase
-      .from("items")
-      .select("id,title,type,project_id,due_date,focus_date,status,start_at,end_at")
-      .eq("is_archived", false)
-      .neq("type", "review")
-      .or(
-        `and(due_date.gte.${rangeStart},due_date.lte.${rangeEnd}),and(focus_date.gte.${rangeStart},focus_date.lte.${rangeEnd})`,
-      );
-    const byDay: Record<string, Item[]> = {};
-    ((its as Item[]) ?? []).forEach((r) => {
-      const seen = new Set<string>();
-      [r.due_date, r.focus_date].forEach((dd) => {
-        if (dd && dd >= rangeStart && dd <= rangeEnd && !seen.has(dd)) {
-          seen.add(dd);
-          (byDay[dd] ??= []).push(r);
-        }
+  allItems.forEach((it) => {
+    if (it.type === "review") {
+      if (it.due_date && it.due_date >= rangeStart && it.due_date <= rangeEnd)
+        (reviews[it.due_date] ??= []).push(it);
+    } else
+      itemDates(it).forEach((date) => {
+        if (date >= rangeStart && date <= rangeEnd)
+          (items[date] ??= []).push(it);
       });
-    });
-    setItems(byDay);
-
-    const { data: revs } = await supabase
-      .from("items")
-      .select("id,title,due_date,created_at")
-      .eq("type", "review")
-      .eq("is_archived", false)
-      .gte("due_date", rangeStart)
-      .lte("due_date", rangeEnd)
-      .order("created_at", { ascending: true });
-    const revByDay: Record<string, Item[]> = {};
-    ((revs as Item[]) ?? []).forEach((r) => {
-      if (r.due_date) (revByDay[r.due_date] ??= []).push(r);
-    });
-    setReviews(revByDay);
-    setLoaded(true);
-  }, [rangeStart, rangeEnd]);
-
-  useEffect(() => {
-    load();
-  }, [load]);
+  });
 
   function move(diff: number) {
     const d = new Date(year, month + diff, 1);
@@ -116,8 +88,7 @@ export default function CalendarPage() {
 
   if (!loaded) return <SystemLine>불러오는 중…</SystemLine>;
 
-  const isThisMonth =
-    year === now.getFullYear() && month === now.getMonth();
+  const isThisMonth = year === now.getFullYear() && month === now.getMonth();
   const selectedItems = selectedDay ? (items[selectedDay] ?? []) : [];
   const selectedReviews = selectedDay ? (reviews[selectedDay] ?? []) : [];
 
@@ -129,8 +100,9 @@ export default function CalendarPage() {
         </SystemLine>
         <div className="flex items-center gap-1">
           <button
+            aria-label="이전 달"
             onClick={() => move(-1)}
-            className="rounded p-0.5 text-ink-400 hover:text-signal-600"
+            className="flex h-11 w-11 items-center justify-center rounded text-ink-400 hover:text-signal-600"
           >
             <ChevronLeft className="h-4 w-4" />
           </button>
@@ -143,8 +115,9 @@ export default function CalendarPage() {
             </button>
           )}
           <button
+            aria-label="다음 달"
             onClick={() => move(1)}
-            className="rounded p-0.5 text-ink-400 hover:text-signal-600"
+            className="flex h-11 w-11 items-center justify-center rounded text-ink-400 hover:text-signal-600"
           >
             <ChevronRight className="h-4 w-4" />
           </button>
@@ -172,9 +145,7 @@ export default function CalendarPage() {
             return (
               <button
                 key={key}
-                onClick={() =>
-                  setSelectedDay(isSelected ? null : key)
-                }
+                onClick={() => setSelectedDay(isSelected ? null : key)}
                 className={
                   "flex min-h-[56px] flex-col items-center rounded-md py-1.5 transition " +
                   (isSelected
@@ -214,9 +185,7 @@ export default function CalendarPage() {
                     />
                   ))}
                   {dayItems.length > 4 && (
-                    <span className="font-mono text-[8px] text-ink-400">
-                      +
-                    </span>
+                    <span className="font-mono text-[8px] text-ink-400">+</span>
                   )}
                   {hasReview && (
                     <span className="h-[5px] w-[5px] rounded-full bg-ink-300" />
@@ -288,16 +257,7 @@ export default function CalendarPage() {
                   <span className="font-mono text-[10px] text-ink-400">
                     {it.type}
                   </span>
-                  <span
-                    className={
-                      "flex-1 truncate " +
-                      (it.status === "done"
-                        ? "text-ink-400 line-through"
-                        : "text-ink-700")
-                    }
-                  >
-                    {it.title}
-                  </span>
+                  <ItemMemoButton item={it} onClick={() => openItem(it.id)} />
                   {it.start_at && (
                     <span className="shrink-0 font-mono text-[10px] text-ink-400">
                       {fmtTime(it.start_at)}

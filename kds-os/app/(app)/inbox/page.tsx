@@ -1,7 +1,15 @@
 "use client";
-import { useCallback, useEffect, useState } from "react";
-import { Circle, FileText, Link2, Calendar, Copy, CalendarPlus } from "lucide-react";
-import { supabase } from "@/lib/supabase/client";
+import {
+  Circle,
+  FileText,
+  Link2,
+  Calendar,
+  Copy,
+  CalendarPlus,
+} from "lucide-react";
+import { useItems } from "@/components/item-workspace";
+import { ItemMemoButton } from "@/components/item-memos";
+import { useToday } from "@/lib/use-today";
 import { useProject } from "@/components/app-shell";
 import { SystemLine } from "@/components/system-line";
 import { ProjectPicker } from "@/components/project-picker";
@@ -17,37 +25,29 @@ const icon: Record<ItemType, React.ElementType> = {
 };
 const daysSince = (iso: string) =>
   Math.floor((Date.now() - +new Date(iso)) / 864e5);
-const todayStr = () => new Date().toISOString().slice(0, 10);
 
 export default function InboxPage() {
   const { active } = useProject();
-  const [items, setItems] = useState<Item[] | null>(null);
-
-  const load = useCallback(async () => {
-    let q = supabase
-      .from("items")
-      .select("*")
-      .eq("status", "inbox")
-      .eq("is_archived", false)
-      .neq("type", "link")
-      .order("created_at", { ascending: false });
-    if (active) q = q.eq("project_id", active);
-    const { data } = await q;
-    setItems((data as Item[]) ?? []);
-  }, [active]);
-
-  useEffect(() => {
-    load();
-  }, [load]);
-
+  const { items: allItems, loaded, change, openItem, refresh } = useItems();
+  const today = useToday();
+  const items = allItems
+    .filter(
+      (it) =>
+        it.status === "inbox" &&
+        it.type !== "link" &&
+        (!active || it.project_id === active),
+    )
+    .sort((a, b) => b.created_at.localeCompare(a.created_at));
+  const load = refresh;
   async function patch(id: string, fields: Partial<Item>) {
-    await supabase.from("items").update(fields).eq("id", id);
-    load();
+    await change(
+      id,
+      { fields },
+      fields.is_archived ? "항목을 보관했어요." : "일정을 저장했어요.",
+    );
   }
-
-  if (!items) return <SystemLine>불러오는 중…</SystemLine>;
-  if (items.length === 0)
-    return <SystemLine>inbox zero. 훌륭해요.</SystemLine>;
+  if (!loaded) return <SystemLine>불러오는 중…</SystemLine>;
+  if (items.length === 0) return <SystemLine>inbox zero. 훌륭해요.</SystemLine>;
 
   const stale = items.filter((it) => daysSince(it.created_at) >= 7).length;
 
@@ -64,7 +64,7 @@ export default function InboxPage() {
           return (
             <li
               key={it.id}
-              className="flex items-center gap-3 rounded-card border-[0.5px] border-ink-200 bg-ink-0 px-3.5 py-2.5"
+              className="flex items-center gap-2 rounded-card border-[0.5px] border-ink-200 bg-ink-0 px-2 py-2.5"
             >
               {old && (
                 <span
@@ -73,34 +73,35 @@ export default function InboxPage() {
                 />
               )}
               <I className="h-4 w-4 shrink-0 text-ink-400" />
-              <span className="flex-1 truncate text-sm text-ink-700">
-                {it.title}
-              </span>
-              <ProjectPicker
-                itemId={it.id}
-                projectId={it.project_id}
-                onChanged={load}
-              />
+              <ItemMemoButton item={it} onClick={() => openItem(it.id)} />
+              <div className="hidden sm:block">
+                <ProjectPicker
+                  itemId={it.id}
+                  projectId={it.project_id}
+                  onChanged={load}
+                />
+              </div>
               <div className="flex shrink-0 items-center gap-1.5 font-mono text-[11px]">
                 <button
                   onClick={() =>
-                    patch(it.id, { status: "active", focus_date: todayStr() })
+                    patch(it.id, { status: "active", focus_date: today })
                   }
-                  className="rounded border-[0.5px] border-ink-200 px-2 py-0.5 text-ink-500 hover:border-signal-400 hover:text-signal-600"
+                  className="min-h-11 rounded border-[0.5px] border-ink-200 px-2 py-0.5 text-ink-500 hover:border-signal-400 hover:text-signal-600"
                 >
                   오늘
                 </button>
                 <label
-                  className="relative flex h-6 w-7 cursor-pointer items-center justify-center overflow-hidden rounded border-[0.5px] border-ink-200 text-ink-400 hover:border-signal-400 hover:text-signal-600"
-                  title="날짜 지정"
+                  className="relative flex h-11 w-9 cursor-pointer items-center justify-center overflow-hidden rounded border-[0.5px] border-ink-200 text-ink-400 hover:border-signal-400 hover:text-signal-600"
+                  title="실행 예정일 지정"
                 >
                   <CalendarPlus className="h-3.5 w-3.5" />
                   <input
+                    aria-label={`${it.title} 실행 예정일`}
                     type="date"
                     onChange={(e) =>
                       e.target.value &&
                       patch(it.id, {
-                        due_date: e.target.value,
+                        focus_date: e.target.value,
                         status: "active",
                       })
                     }
@@ -109,9 +110,9 @@ export default function InboxPage() {
                 </label>
                 <button
                   onClick={() => patch(it.id, { is_archived: true })}
-                  className="rounded border-[0.5px] border-ink-200 px-2 py-0.5 text-ink-400 hover:border-danger hover:text-danger"
+                  className="min-h-11 rounded border-[0.5px] border-ink-200 px-2 py-0.5 text-ink-400 hover:border-danger hover:text-danger"
                 >
-                  버림
+                  보관
                 </button>
               </div>
             </li>
