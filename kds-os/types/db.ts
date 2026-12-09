@@ -8,6 +8,12 @@ export type ItemType =
 export type ItemStatus = "inbox" | "active" | "done" | "archived";
 export type ReadState = "unread" | "reading" | "read";
 
+export interface ItemMemo {
+  id: string;
+  body: string;
+  created_at: string;
+}
+
 export interface Project {
   id: string;
   name: string;
@@ -42,6 +48,7 @@ export interface Item {
     read_state?: ReadState;
     summary?: string;
     variables?: string[];
+    memos?: ItemMemo[];
   };
   is_favorite: boolean;
   is_archived: boolean;
